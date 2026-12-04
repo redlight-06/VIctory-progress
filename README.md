@@ -336,3 +336,15 @@ draws 还是 4,3xx（标题的 console profile 会把它盖回 1.0），所以�
 顺手修了 launcher 的一个真 bug 并推上去（`ca8d503`）：`play-foxhound.ps1` 用 `2>&1 | ForEach-Object` 接标题输出，**调用方如果把 `$ErrorActionPreference` 设成 `Stop`**，标题在 stderr 打的第一条 WARN（加载 FidelityFX DLL 时那句 `a host DLL outside the host policy`）会变成终止性错误，`finally` 里把游戏结束掉——症状就是「刚启动就退出」。现在这段循环自己把 EAP 按 `Continue` 跑，退出前还原。桌面快捷方式在补丁后又验证过一遍：能起、DLSS Performance（0.5）、三条 `detail: patched` 齐全。
 
 目前这台机器的推荐配置就是快捷方式那一套：Series S + DLSS Performance + `VICTORY_LOD_SCALE=0.35 / SMALL_CULL=2.5 / VEHICLE_LOD_BIAS=0.5` + `VICTORY_PLACED_READS=1`，中位 21 fps，其余开关保持 launcher 默认。
+## 十、量法修正：先稳定 60 秒再采样，稳态是 19 fps 而不是 21
+
+之前把「进入世界后立刻采样」的 5 分钟算作中位 21 fps；其实前十来秒还在灌资源（`textures picked by index ... 20842 waiting`、`dropped 977 without a host pipeline (1002 being made)`），把中位数抬高了。改成**进世界后先停 60 秒再采 5 分钟**，同一配置（Series S + DLSS Performance + LOD 0.35/2.5/0.5）两轮：
+
+| 轮次 | 中位 | 均值 | p5 | <15fps | 备注 |
+|---|---|---|---|---|---|
+| steady-perf | 19 | 19.0 | 18 | 3/147 | 一次 3 fps 的坑 |
+| steady-perf2（缓存已热） | 19 | 18.5 | 17 | 4/147 | 一次 2 fps 的坑 |
+
+结论：**稳态就是 19–20 fps，p5 = 18**，不是「21 fps 但有大量掉帧」。缓存热了也不会更好——那一次深坑不是冷缓存造成的。
+
+那一帧 528 ms 的构成：`53.9 preparing: copies 20.5 ms 97.2 MB, textures 4.1 ms 72.3 MB; 0.0 on the GPU; 14.4 copying back 21.6 MB`——准备段和拷贝加起来才 54 ms，剩下约 470 ms 是**在等**（显存满时的常驻等待/管线正在建，日志里同一帧有 `1002 being made`）。所以这类坑要修得动「等」，不是再压拷贝。
