@@ -152,3 +152,152 @@ cargo build --profile diag -p victory --features diagnostics   # 测性能/看�
 - 11-27 凌晨：跑通首次启动流程到世界加载，修掉 shader model 解码、`--version` 的 commit、加 pad 日志。
 - 11-27 上午：上游 force-push 到 `cd8dfc0`，rebase 跟上，世界画面出来；定位 wave64，`bb666a6` 让它报得清楚。
 - 11-27 晚上：拉最新的 `a-publier`（`4eb6cfd`，比基线多 49 个提交），rebase `system` 到 `12fc45e`；改用 `diag` 优化构建，帧时间约减半；确认这台机器当前最早的墙是内存和显存。
+
+## 12-02：换成 foxhound 分支，5 分钟一轮的稳定性实验
+
+上游这两天换了主线：Belobug 的 `VIctory-Belobug-AMD` 现在 API 返回 404，实际在推进的是
+`readmet3xt-lab/foxhound`（默认分支 `main`，3,049 星，最近一次推送 12-02 10:25 UTC）。本机现在跑的就是它。
+
+### 修掉的一个真 bug：Series S 被当成 Series X
+
+`apps/victory/src/run.rs` 里 `victory_hle::console::set()` 调得太晚——GPU 层取显存预算、Streamline 判断
+能不能开 FSR 帧生成，都在它之前发生。于是 `--console series-s` 的跑法实际按 Series X 规划：给渲染目标留
+3,072 MB 而不是 1,536 MB。8 GB 卡上这等于白扔 1.5 GB，五分钟里纹理队列问了 406 次「卡上没地方了」。
+
+把 `console::set` 提到 `streamline::init` 之前，日志和 `victory system` 终于和命令行一致。提交
+`e1da0b2`（只改这一个文件，9 行）。
+
+修复后同一场景：targets 预留 1,200 MB，内部 1280x720 输出到 1920x1080，帧时间从 70 ms 中位降到 55-65 ms。
+
+### FSR 帧生成：DLL 能加载，swap chain 建不起来
+
+从本机 War Thunder 的 `win64` 里取到 AMD 签名的 `amd_fidelityfx_{loader,framegeneration,upscaler}_dx12.dll`
+（版本 2.1.0 / 4.0.0 / 4.0.3），放进 `E:\Deep\_toolchain\fidelityfx`。日志确认签名校验通过、DLL 被加载，
+但 `ffxCreateContextDescSwapchainDx12` 返回 `code=6`（参数错误），两个版本号都试过。结论：这组 DLL 的
+`ffx_api` 版本和代码里用的结构对不上，帧生成本机暂时用不了，不是配置问题。
+
+### 5 分钟一轮的对照实验（同一段开场过场，Series S，release）
+
+每轮都是启动 → 过前端 → 进世界 → 采样 5 分钟，读窗口标题里的帧率和 draws，同时用日志里的每帧统计算 p90。
+
+| 轮次 | 开关 | 中位 fps | 均值 | <15fps 占比 | 帧时间 p90 | >200ms 帧 |
+|---|---|---|---|---|---|---|
+| 基线 | 无 | 14 | 12.2 | 52% | 336 ms | 15/56 |
+| placed | `PLACED_READS=1` | **18** | **15.5** | **28%** | **278 ms** | 9/62 |
+| placed 复测 | `PLACED_READS=1` | 15 | 12.9 | 38% | 296 ms | 10/61 |
+| 不等常驻 | `WAIT_RESIDENT=0` | 15 | 12.5 | 41% | 354 ms | 14/61 |
+| 小显存预算 | `VRAM_BUDGET_MB=5200` | 14 | 12.0 | 62% | 331 ms | 11/60 |
+| 限制纹理分期 | `TEXTURE_STAGE_MS=4 TEXSPK_PASS_MS=4` | 12 | 10.7 | 88% | — | — |
+
+结论：
+
+- `VICTORY_PLACED_READS=1`（把「读同一次提交里拷贝写过的常量」放到卡上做，不等约 30 ms）是目前唯一稳定
+  有收益的开关：中位帧 70 → 55-65 ms，长帧明显变少。仓库 README 自己标了「实验性，4 次里 2 次会有人物皮肤
+  噪点」，本机 6 次截图没看到，所以桌面快捷方式默认开着，出问题删那一行即可。
+- 不等常驻、压显存、限制纹理分期都更差：卡上空间紧的时候让纹理等一等，比让帧等一等划算。
+- 长帧的根因在标题自己：日志里 500 ms 那一帧的成分是「准备 75 ms（拷 142 MB）、纹理 202 MB、GPU 10 ms」，
+  也就是一次场景切换把两百多兆纹理灌进来。这不是层能消掉的，只能摊薄。
+
+### 桌面快捷方式
+
+- `GTA VI (VIctory).lnk` → `E:\Deep\_toolchain\play-gta6.cmd`（Series S + `PLACED_READS=1`，窗口最小化启动）
+- `Stop GTA VI.lnk` → 结束 `victory.exe` 和 `game_scarlett_master.exe`
+
+### 还没解决
+
+- 帧生成不可用（见上）；DLSS 需要 Streamline SDK，本机没装，也没从 GitHub 下下来（release 只有 samples，
+  121 MB，两次断在 13 MB）。
+- 32 宽 wave 下三个 compute（`02384a60fda6f2d0` 等）被按名字拒绝，属于 #9 的硬限制；日志现在会直说，
+  不再假装是驱动报 `E_INVALIDARG`。
+- 每帧仍有 240-270 个 draw 因为「没有 host pipeline」被丢，画面上对应的是缺失的小物件/特效。
+---
+
+## 七、12-05：DLSS 装上了、LOD 覆盖自己写了一份（本机实测）
+
+这一天的两条线：一条是把**画面放大**接上（DLSS），一条是把**画多少**降下来（LOD 覆盖）。
+
+### 1. DLSS 终于能用了
+
+以前失败是因为 Streamline 只有 samples、没有 SDK。这次按 `Piggywu981/leowenya` 的
+`get-nvidia-sdks.ps1` 直接去 NVIDIA 自己的 GitHub release 取：
+
+```
+https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip
+```
+
+解开后 `bin\x64` 里有 `sl.interposer.dll`、`sl.common.dll`、`sl.dlss.dll`、`sl.dlss_g.dll`、
+`sl.reflex.dll`、`sl.pcl.dll`、`nvngx_dlss.dll`、`nvngx_dlssg.dll`（约 70 MB，**签名全部有效，
+NVIDIA**），放到 `E:\Deep\_toolchain\nvidia-sdk\Streamline\bin\x64`，用
+`VICTORY_STREAMLINE_DIR` 指过去即可。
+
+启动日志确认两层都通了：
+
+```
+INFO victory_gpu::streamline: Streamline: DLSS Super Resolution is supported on this GPU ...
+INFO victory_gpu::streamline: Streamline loaded (manual hooking, no downloads) library=...\bin
+upscaling      DLSS on, frame generation off, scene at the performance scale (0.5)
+display        the title's output, scene at 0.5 of it through its FidelityFX path (performance)
+```
+
+也就是 **540p 渲染 → 1080p 输出**，走的是标题自己的 FidelityFX 派发点，不需要改游戏。
+
+同一天同一段过场的对照（每轮 5 分钟，中位帧率 / p10 / 小于 15 fps 的比例）：
+
+| 配置 | 中位 fps | 均值 | <15fps | 备注 |
+|---|---|---|---|---|
+| 基线（无 DLSS、无 LOD） | 19 | 16.1 | 29/147 | 720p 内部分辨率 |
+| LOD 0.35/2.5/0.5 | 19 | 15.3 | 36/147 | draws 4,3xx → 2,532（−41%） |
+| **DLSS performance + LOD** | **21** | **17.5** | 31/147 | 540p 渲染，最高 23 |
+| DLSS performance + LOD + 帧生成 | 见下 | | | |
+| THIN=0 / JOIN_PARTS=0 / ASYNC_SUBMIT=1 / LATE_WAIT=3 | 18 | 14.5 | 35/147 | 无收益 |
+
+**结论**：这一段牢房过场是 CPU 侧限制（每帧 15-33 ms 花在准备提交：拷贝 74-96 MB 上卡、
+把 21.7 MB 拷回来），GPU 只占 2-22 ms，所以把内部渲染降到 540p（DLSS）只换来 +1~2 fps，
+把 draw 数砍掉 41%（LOD）则一分不涨。要在这台 8 GB 笔记本上真正提速，得让 CPU 侧的拷贝少下来，
+而不是让画面更小。
+
+### 2. LOD 覆盖：自己写了一份（`VICTORY_LOD_SCALE` 等）
+
+`Piggywu981/leowenya` 的 `crates/victory-loader/src/detail.rs` 是 Hydra 的 "Stage 14"：
+标题在 `CSettingsManager::ApplySettings`（+0x22434a0）里把 `lodScale` / `smallCullThreshold` /
+`vehicleLodBias` 从设置拷进三个全局，于是把**那三处拷贝指令就地改掉**，让它直接写我们要的值。
+
+本机这份构建的地址与哈希（都验过，三处全部 `Done`）：
+
+| 站点 | 偏移 | 长度 | BLAKE3 | 写入的全局 |
+|---|---|---|---|---|
+| world LOD scale | `0x224360a` | 16 | `c2ece5fd…38acbb` | `0xa15e200` |
+| small-object cull | `0x2243651` | 16 | `55595c42…b05871` | `0x684984c` |
+| vehicle LOD bias | `0x2243720` | 13 | `1e2d98e1…996a8c` | `0x8fe0850` |
+
+启动日志（真机）：
+
+```
+INFO victory_loader::detail: detail: patched site=0x224360a what="world LOD scale" value="0.35 (382 m)"
+INFO victory_loader::detail: detail: patched site=0x2243651 what="small-object cull threshold" value="2.5"
+INFO victory_loader::detail: detail: patched site=0x2243720 what="vehicle LOD bias" value="0.5"
+INFO victory_loader::detail: detail: put back to what was asked global=0xa15e200 was=1.0 now=0.3499999940395355
+```
+
+最后那行是重点：标题自己在启动约 40 秒后把 `lodScale` 写回 1.0，所以需要一条线程每秒回写两次，
+否则只有开场几十秒是低 LOD。
+
+**settings.xml 这条零代码路线在本 layer 上无效**：把 `lodScale` 改成 0.35 后跑 5 分钟，
+draws 还是 4,3xx（标题的 console profile 会把它盖回 1.0），所以只能从代码里改。
+
+### 3. 代码在哪
+
+- `crates/victory-loader/src/detail.rs`（新，406 行）：三处指令 + 常量 + 回写线程 + 4 个单测
+- `crates/victory-loader/src/frame_rate.rs`：新增 `change(base, size, at, len, hash, code)`，
+  先 BLAKE3 比对再 `VirtualProtect` 写，供上面的模块复用
+- `apps/victory/src/run.rs`：加载后、跑起来前调用 `detail::apply_asked`
+- 已推到自己 fork 的 `foxhound-main`（提交 `cf83604*`，因为直连 GitHub 被断，是用 API 推的，
+  内容树哈希与本地一致 `b7a161ad`）
+
+### 4. 还没解决
+
+- 帧生成（FrameGen）要看下一轮日志；`FSR` 那条路仍是 swap chain `code=6`。
+- 上游已经重构成 title profile / patch group，我这份 `detail.rs` 是旧式的硬编码偏移；
+  要提交上游得改写成 profile 条目。
+- 每帧 240-270 个 draw 仍被丢（没有 host pipeline），画面上是缺的小物件。
+- 32 宽 wave 的三个 compute 仍然被按名字拒绝（#9）。
