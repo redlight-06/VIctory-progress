@@ -322,3 +322,17 @@ draws 还是 4,3xx（标题的 console profile 会把它盖回 1.0），所以�
 启动器上的一个坑：`play-foxhound.ps1` 用 `2>&1 | ForEach-Object` 接标题输出，如果调用方把 `$ErrorActionPreference` 设成 `Stop`，标题在 stderr 打第一条 WARN（加载 FidelityFX DLL 时那句 `a host DLL outside the host policy`）就会变成终止性错误，`finally` 里把游戏结束掉——表现是「刚启动就退出」。把调用方的 EAP 设回 `Continue` 即可。
 
 桌面快捷方式（`C:\Users\Y\OneDrive\Desktop`）：`GTA VI (VIctory).lnk` 走 `E:\Deep\_toolchain\play-gta6.cmd` → `play-gta6.ps1`（Series S + DLSS Performance + LOD + PLACED_READS），`Stop GTA VI.lnk` 结束进程。
+## 九、12-05 第二轮之后：又试了四种，只有一种值得记
+
+同样 5 分钟一轮、同一段过场：
+
+| 配置 | 中位 fps | <15fps | 结论 |
+|---|---|---|---|
+| DLSS Balanced + LOD | 19 | 41/147 | 比 Performance 差，画质没换回帧率 |
+| `TEXTURES_IN_PC=1 TEXTURES_BACK=1`（leowenya 的那对） | 19 | 37/147 | 无收益 |
+| `JOIN_PARTS=16 RELAY=4` | 10 | 148/148 | **明显变慢，别动这两个值** |
+| 上游 5e44415（自建 release） | — | — | 能跑到世界（4,477 draws、22 fps 瞬时），但采样窗口只抓到 30 fps 的前端，不可比 |
+
+顺手修了 launcher 的一个真 bug 并推上去（`ca8d503`）：`play-foxhound.ps1` 用 `2>&1 | ForEach-Object` 接标题输出，**调用方如果把 `$ErrorActionPreference` 设成 `Stop`**，标题在 stderr 打的第一条 WARN（加载 FidelityFX DLL 时那句 `a host DLL outside the host policy`）会变成终止性错误，`finally` 里把游戏结束掉——症状就是「刚启动就退出」。现在这段循环自己把 EAP 按 `Continue` 跑，退出前还原。桌面快捷方式在补丁后又验证过一遍：能起、DLSS Performance（0.5）、三条 `detail: patched` 齐全。
+
+目前这台机器的推荐配置就是快捷方式那一套：Series S + DLSS Performance + `VICTORY_LOD_SCALE=0.35 / SMALL_CULL=2.5 / VEHICLE_LOD_BIAS=0.5` + `VICTORY_PLACED_READS=1`，中位 21 fps，其余开关保持 launcher 默认。
