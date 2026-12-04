@@ -301,3 +301,24 @@ draws 还是 4,3xx（标题的 console profile 会把它盖回 1.0），所以�
   要提交上游得改写成 profile 条目。
 - 每帧 240-270 个 draw 仍被丢（没有 host pipeline），画面上是缺的小物件。
 - 32 宽 wave 的三个 compute 仍然被按名字拒绝（#9）。
+## 八、12-05 第二轮：DLSS 开了、LOD 自己实现了一份
+
+同一台机（RTX 5060 Laptop 8 GB / Ryzen 9 8945HX / 31.8 GB），Series S，1440p 窗口，同一段开场牢房过场，每轮 5 分钟，release 构建。
+
+| 配置 | 中位 fps | 均值 | <15 fps 占比 | 备注 |
+|---|---|---|---|---|
+| 无 DLSS、无 LOD（基线） | 19 | 16.1 | 29/147 | 会掉到 3 fps |
+| LOD 覆盖 0.35 / 2.5 / 0.5 | 19 | 15.3 | 36/147 | draws 4,3xx → 2,532（−41%），但这段过场不同步变快 |
+| **DLSS Performance + LOD** | **21** | 17.5 | 31/147 | 目前最好 |
+| 再加 `VICTORY_FRAMEGEN=1` | 14 | 11.8 | 147/147 | 帧生成在这台机上反而更差，别开 |
+| 再加 `CARD_ROOM_FOR_TARGETS_MB=768` | 21 | 17.2 | 35/147 | 没区别 |
+| 快捷方式实测（DLSS Perf + LOD + PLACED_READS） | 21 | 18.4 | 25/119 | 4 分钟采样 |
+
+两件事值得写下来：
+
+1. **DLSS 能在这台机上跑**。用 `Piggywu981/leowenya` 的 `get-nvidia-sdks.ps1` 从 `NVIDIA-RTX/Streamline` 的 v2.14.16 release 取 8 个 DLL（签名都有效），`VICTORY_STREAMLINE_DIR` 指向 `Streamline\bin\x64` 即可，日志会打印 `DLSS on ... scene at the performance scale (0.5)`。
+2. **LOD 覆盖自己写了一份**。本 fork 的 `crates/victory-loader/src/detail.rs` 直接改写标题 `CSettingsManager::ApplySettings`(+0x22434a0) 里三处写全局的指令（+0x224360a / +0x2243651 / +0x2243720 → 全局 0xa15e200 / 0x684984c / 0x8fe0850），loader 线程每 500 ms 把被标题写回 1.0 的值压回去；`VICTORY_LOD_SCALE` / `VICTORY_SMALL_CULL` / `VICTORY_VEHICLE_LOD_BIAS`，实测 draws 从 4,3xx 降到 2,532。`settings.xml` 里改同名字段**无效**（这条路径不会被 console profile 读取）。
+
+启动器上的一个坑：`play-foxhound.ps1` 用 `2>&1 | ForEach-Object` 接标题输出，如果调用方把 `$ErrorActionPreference` 设成 `Stop`，标题在 stderr 打第一条 WARN（加载 FidelityFX DLL 时那句 `a host DLL outside the host policy`）就会变成终止性错误，`finally` 里把游戏结束掉——表现是「刚启动就退出」。把调用方的 EAP 设回 `Continue` 即可。
+
+桌面快捷方式（`C:\Users\Y\OneDrive\Desktop`）：`GTA VI (VIctory).lnk` 走 `E:\Deep\_toolchain\play-gta6.cmd` → `play-gta6.ps1`（Series S + DLSS Performance + LOD + PLACED_READS），`Stop GTA VI.lnk` 结束进程。
