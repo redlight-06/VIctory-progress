@@ -419,7 +419,7 @@ draws 还是 4,3xx（标题的 console profile 会把它盖回 1.0），所以�
 | `join16` | 10 | 8.5 | 2 | 100% |
 读法：
 
-- **稳态档是 `steady-perf` / `steady-perf2` / `steady-rooms768` / `steady-async` / `warm-steady`**——这几轮都是"进世界停 60 秒再采"，中位 19、p5 17–18、低于 15fps 只占 2–5%。这是本机真实可玩的数字。
+- **稳态档是 `steady-perf` / `steady-perf2` / `steady-rooms768` / `steady-async` / `warm-steady`**——这几轮都是"进世界停 60 秒再采"，中位都是 19，但 p5 并不同：三轮是 17–18，`warm-steady` 13、`steady-async` 11；低于 15fps 占 2–5%。这是本机真实可玩的数字。
 - `dlss-perf` / `dlss-rooms` 的中位 21 是**没等 60 秒**的跑法，均值只有 17.5、21% 的样本低于 15fps——那 21 被第一分钟的 3 fps 摊平了，不代表稳态更高。
 - 明显更差的：`join16`（10 fps）、`stage-4ms`（12）、`vram-5200`（14）、`dlss-fg`（14，帧生成全程 100% 低于 15fps）、`base-seriesS`（14，这才是没开 DLSS/LOD 的原始档）。
 - `placed-reads` / `placed2` / `no-wait-resident` 这几轮在 15–18 之间，但都是早期没有 settle 的量法，与后面的稳态档不可直接比较。
