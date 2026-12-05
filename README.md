@@ -467,3 +467,16 @@ Series S + DLSS Performance + LOD 0.35 / 2.5 / 0.5
 1. 开 DLSS 之后拷贝上去的量从 82.5 MB 掉到 45.6 MB、拷回来从 21.6 MB 掉到 1.1 MB——标题按 0.5 的场景尺寸准备数据，所以省的不只是像素，连 CPU 侧带宽也一起省了。这是 DLSS 在这台机器上真正的收益来源。
 2. 交付配置里剩下最可疑的一块是 **14.2 ms 的「等」**（占 30%），以及 25.6 ms 的准备。下一轮要查的就是这 14.2 ms 等的是什么（管线还没建好、描述符、还是 fence）；在弄清楚之前不再乱动开关。
 补一句 2026-12-05 的追查结果：这 14.2 ms **不是**日志里已经记过的那些等待。把 `dlss-perf-launch.log` 里所有 wait 类计数取出来，`new card memory waited for until it is mapped` 到 1,600 次累计只有 137.1 ms（每次最长 11.1 ms），`new memory waited for` 在 1,000 次时累计 199.6 ms——摊到每帧都不到 1 ms。也就是说 14.2 ms 花在**没有被记录的地方**，最可能是等上一批提交在卡上完成（fence / 队列）那一段，而这一层目前没有逐帧的等待计时。下一轮真正该做的不是调开关，而是先在提交边界上把这段等待量出来。
+## 十七、那 14 ms 不在「提交之间」（2026-12-05 实测）
+
+给 `copystat.rs` 加了一个由 `VICTORY_BETWEEN=1` 开关控制的计数器：把各提交线程累计的 `between`（上一次提交结束到下一次提交开始的间隙）求和，每 512 次提交打一行。用 `--features diagnostics` 的 release 构建跑了一轮 5 分钟（DLSS Performance），日志：
+
+```
+between submissions, since the start: 201 ms, 6 us a submission
+between submissions, since the start: 63 ms, 1 us a submission
+between submissions, since the start: 194 ms, 6 us a submission
+```
+
+**每次提交之间的间隙只有 1–6 微秒**，累计到跑完也就 200 ms 上下。所以那 14.2 ms 不在提交之间——它要么在提交内部（等上一批在卡上完成、等提交锁），要么在 present 里。
+
+顺带一个必须记住的坑：`--features diagnostics` 这次跑出 **6.4 fps / 156.9 ms 一帧**，而同一配置的普通 release 是 47 ms。**带诊断特性的构建不能拿来比绝对帧率**，只能看比例和计数。
