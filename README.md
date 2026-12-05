@@ -427,7 +427,8 @@ draws 还是 4,3xx（标题的 console profile 会把它盖回 1.0），所以�
 **最终推荐**（桌面快捷方式已按此配置）：
 
 ```
-Series S + DLSS Performance + LOD 0.35 / 2.5 / 0.5 + VICTORY_PLACED_READS=1
+Series S + DLSS Performance + LOD 0.35 / 2.5 / 0.5
 ```
 
 稳态 19–20 fps，进世界先等一分钟。
+> 关于 `VICTORY_PLACED_READS=1`：它在 12-02 那批跑法里看着有收益（中位帧 70 → 55–65 ms），但 12-05 加了 settle 的稳态跑法分辨不出来（开与不开都是中位 19）。所以**快捷方式里不再带它**，只保留真正被量出来有效的 DLSS Performance 与 LOD。
